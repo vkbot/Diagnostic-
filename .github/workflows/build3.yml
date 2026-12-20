@@ -1,81 +1,211 @@
-name: Build other project (debug) чек
 
-# Сборка Android-проекта из корня репозитория через Gradle wrapper.
-# Ключ подписи берётся из секрета KEYSTORE_B64 (base64 от receipts.jks).
-# Если секрет не задан, используется отладочный ключ.
-# Если в корне лежит архив PROJECT_*.zip, он распаковывается.
+name: Build other project (debug) чек 
 
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
-      - name: Get repository
+      # Получение репозитория
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Unpack project zip (if present)
+      # Распаковка архивов проекта
+      - name: Unpack project ZIP
+        shell: bash
         run: |
           shopt -s nullglob
-          for z in PROJECT_*.zip; do unzip -o -q "$z"; done
+
+          archives=(PROJECT_*.zip)
+
+          if [ ${#archives[@]} -gt 0 ]; then
+            for z in "${archives[@]}"; do
+              echo "Распаковка: $z"
+              unzip -o -q "$z"
+            done
+          else
+            echo "Архивы PROJECT_*.zip не найдены"
+          fi
+
+          echo "Содержимое корня репозитория:"
           ls -la
 
+      # Проверка Gradle wrapper
       - name: Check Gradle wrapper
+        shell: bash
         run: |
-          if [ ! -f gradlew ] || [ ! -f gradle/wrapper/gradle-wrapper.properties ]; then
-            echo "Gradle wrapper не найден в репозитории (нужны gradlew и gradle/wrapper/)"
+          if [ ! -f gradlew ]; then
+            echo "::error::Не найден gradlew в корне проекта"
             exit 1
           fi
-          chmod +x gradlew
 
+          if [ ! -f gradle/wrapper/gradle-wrapper.properties ]; then
+            echo "::error::Не найден gradle/wrapper/gradle-wrapper.properties"
+            exit 1
+          fi
+
+          chmod +x gradlew
+          echo "Gradle wrapper найден"
+
+      # Установка Java
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Install SDK packages
+      # Установка Android SDK
+      - name: Install Android SDK
+        shell: bash
         run: |
           SDK_MANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          if [ ! -x "$SDK_MANAGER" ]; then SDK_MANAGER=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | tail -n 1); fi
-          yes | "$SDK_MANAGER" --licenses > /dev/null || true
-          "$SDK_MANAGER" "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Write signing key
+          if [ ! -x "$SDK_MANAGER" ]; then
+            SDK_MANAGER=$(find "$ANDROID_HOME/cmdline-tools" \
+              -type f -name sdkmanager -print 2>/dev/null | sort | tail -n 1)
+          fi
+
+          if [ -z "$SDK_MANAGER" ] || [ ! -x "$SDK_MANAGER" ]; then
+            echo "::error::sdkmanager не найден"
+            exit 1
+          fi
+
+          yes | "$SDK_MANAGER" --licenses >/dev/null 2>&1 || true
+
+          "$SDK_MANAGER" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
+      # Получение и проверка ключа подписи
+      - name: Restore signing key
         env:
           KS_B64: ${{ secrets.KEYSTORE_B64 }}
+        shell: bash
         run: |
-          if [ -z "$KS_B64" ]; then
-            echo "Секрет KEYSTORE_B64 не задан: будет отладочный ключ"
+          if [ -z "${KS_B64:-}" ]; then
+            echo "::notice::KEYSTORE_B64 не задан. Будет использован стандартный debug-ключ."
             exit 0
           fi
-          echo "Длина секрета: ${#KS_B64} символов"
-          echo "SHA-256 секрета: $(printf '%s' "$KS_B64" | sha256sum | cut -d' ' -f1)"
-          echo "Недопустимых для base64 символов: $(echo "$KS_B64" | tr -d 'A-Za-z0-9+/=' | wc -c)"
-          echo "$KS_B64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/receipts.jks" \
-            || { echo "KEYSTORE_B64 не декодируется: копирование потеряло символы"; exit 1; }
-          test -s "$RUNNER_TEMP/receipts.jks" || { echo "Файл ключа пустой"; exit 1; }
-          echo "Ключ записан, размер: $(stat -c %s "$RUNNER_TEMP/receipts.jks") байт"
 
+          echo "Проверка содержимого KEYSTORE_B64..."
+
+          python3 - <<'PY'
+          import os
+          import sys
+          import base64
+          import binascii
+          from pathlib import Path
+
+          raw = os.environ.get("KS_B64", "")
+
+          # Удаляем пробелы, табуляцию и переводы строк.
+          clean = "".join(raw.split())
+
+          raw_len = len(raw)
+          clean_len = len(clean)
+          removed = raw_len - clean_len
+
+          allowed = set(
+              "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+              "abcdefghijklmnopqrstuvwxyz"
+              "0123456789+/="
+          )
+
+          invalid = sum(1 for c in clean if c not in allowed)
+
+          print(f"Исходная длина: {raw_len}")
+          print(f"Длина без пробелов: {clean_len}")
+          print(f"Удалено пробельных символов: {removed}")
+          print(f"Недопустимых Base64 символов: {invalid}")
+          print(f"Остаток длины при делении на 4: {clean_len % 4}")
+
+          if clean_len == 0:
+              print("::error::Секрет пустой после удаления пробелов")
+              sys.exit(1)
+
+          if invalid:
+              print("::error::В Base64 обнаружены посторонние символы")
+              sys.exit(1)
+
+          if clean_len % 4 == 1:
+              print("::error::Длина Base64 некорректна.")
+              print("::error::Вероятно, часть символов потеряна при сохранении секрета.")
+              print("::error::Ожидаемая исходная длина: 3496 символов.")
+              print(f"::error::Фактически получено: {clean_len} символов.")
+              sys.exit(1)
+
+          try:
+              decoded = base64.b64decode(clean, validate=True)
+          except (binascii.Error, ValueError) as e:
+              print(f"::error::Ошибка Base64 декодирования: {e}")
+              sys.exit(1)
+
+          if not decoded:
+              print("::error::Получен пустой файл ключа")
+              sys.exit(1)
+
+          output = Path(os.environ["RUNNER_TEMP"]) / "receipts.jks"
+          output.write_bytes(decoded)
+
+          print(f"Ключ успешно декодирован.")
+          print(f"Размер файла: {len(decoded)} байт")
+          print(f"Файл: {output}")
+          PY
+
+          if [ ! -s "$RUNNER_TEMP/receipts.jks" ]; then
+            echo "::error::Файл receipts.jks не создан"
+            exit 1
+          fi
+
+          echo "KEYSTORE_FILE=$RUNNER_TEMP/receipts.jks" >> "$GITHUB_ENV"
+
+      # Сборка APK
       - name: Build debug APK
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           KEY_ALIAS: receipts
+        shell: bash
         run: |
-          if [ -f "$RUNNER_TEMP/receipts.jks" ]; then export KEYSTORE_FILE="$RUNNER_TEMP/receipts.jks"; fi
+          if [ -f "${KEYSTORE_FILE:-}" ]; then
+            echo "Используется пользовательский ключ receipts.jks"
+          else
+            echo "Используется стандартный debug-ключ Android"
+          fi
+
           ./gradlew assembleDebug --no-daemon
 
+      # Сбор всех APK
       - name: Collect APK files
+        shell: bash
         run: |
           mkdir -p apk-out
-          find . -path '*/build/outputs/apk/debug/*.apk' -not -path './apk-out/*' -exec cp {} apk-out/ \;
-          ls -la apk-out
-          test -n "$(ls -A apk-out)"
 
+          find . \
+            -type f \
+            -path '*/build/outputs/apk/debug/*.apk' \
+            -not -path './apk-out/*' \
+            -exec cp --parents {} apk-out/ \;
+
+          echo "Найденные APK:"
+          find apk-out -type f -name '*.apk' -print
+
+          if ! find apk-out -type f -name '*.apk' -print -quit | grep -q .; then
+            echo "::error::APK-файлы не найдены"
+            exit 1
+          fi
+
+      # Загрузка результата
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: project-debug
-          path: apk-out/*.apk
+          path: apk-out/
+          if-no-files-found: error
+          retention-days: 14
