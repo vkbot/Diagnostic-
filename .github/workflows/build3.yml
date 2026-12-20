@@ -1,8 +1,8 @@
 name: Build other project (debug) чек
 
-# Сборка любого Android-проекта из корня репозитория через Gradle wrapper.
-# Собирается debug-вариант. Если заданы секреты KEYSTORE_B64, KEYSTORE_PASSWORD и KEY_PASSWORD,
-# APK подписывается нашим ключом; иначе используется отладочный ключ.
+# Сборка Android-проекта из корня репозитория через Gradle wrapper.
+# Ключ подписи берётся из секрета KEYSTORE_B64 (base64 от receipts.jks).
+# Если секрет не задан, используется отладочный ключ.
 # Если в корне лежит архив PROJECT_*.zip, он распаковывается.
 
 on:
@@ -46,23 +46,25 @@ jobs:
         env:
           KS_B64: ${{ secrets.KEYSTORE_B64 }}
         run: |
-          if [ -n "$KS_B64" ]; then
-            # убираем пробелы и переводы строк, которые могли попасть при копировании секрета
-            echo "$KS_B64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/receipts.jks" \
-              || { echo "Секрет KEYSTORE_B64 не декодируется: проверьте, что вставлена строка из receipts.b64 целиком, без лишнего текста"; exit 1; }
-            test -s "$RUNNER_TEMP/receipts.jks" || { echo "Файл ключа пустой"; exit 1; }
-            echo "Ключ записан, размер: $(stat -c %s "$RUNNER_TEMP/receipts.jks") байт"
-          else
+          if [ -z "$KS_B64" ]; then
             echo "Секрет KEYSTORE_B64 не задан: будет отладочный ключ"
+            exit 0
           fi
+          echo "Длина секрета: ${#KS_B64} символов"
+          echo "Недопустимых для base64 символов: $(echo "$KS_B64" | tr -d 'A-Za-z0-9+/=' | wc -c)"
+          echo "$KS_B64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/receipts.jks" \
+            || { echo "KEYSTORE_B64 не декодируется"; exit 1; }
+          test -s "$RUNNER_TEMP/receipts.jks" || { echo "Файл ключа пустой"; exit 1; }
+          echo "Ключ записан, размер: $(stat -c %s "$RUNNER_TEMP/receipts.jks") байт"
 
       - name: Build debug APK
         env:
-          KEYSTORE_FILE: ${{ runner.temp }}/receipts.jks
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: receipts
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew assembleDebug --no-daemon
+          KEY_ALIAS: receipts
+        run: |
+          if [ -f "$RUNNER_TEMP/receipts.jks" ]; then export KEYSTORE_FILE="$RUNNER_TEMP/receipts.jks"; fi
+          ./gradlew assembleDebug --no-daemon
 
       - name: Collect APK files
         run: |
