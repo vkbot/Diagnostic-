@@ -51,9 +51,10 @@ jobs:
             exit 0
           fi
           echo "Длина секрета: ${#KS_B64} символов"
+          echo "SHA-256 секрета: $(printf '%s' "$KS_B64" | sha256sum | cut -d' ' -f1)"
           echo "Недопустимых для base64 символов: $(echo "$KS_B64" | tr -d 'A-Za-z0-9+/=' | wc -c)"
           echo "$KS_B64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/receipts.jks" \
-            || { echo "KEYSTORE_B64 не декодируется"; exit 1; }
+            || { echo "KEYSTORE_B64 не декодируется: копирование потеряло символы"; exit 1; }
           test -s "$RUNNER_TEMP/receipts.jks" || { echo "Файл ключа пустой"; exit 1; }
           echo "Ключ записан, размер: $(stat -c %s "$RUNNER_TEMP/receipts.jks") байт"
 
