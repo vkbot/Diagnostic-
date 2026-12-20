@@ -1,4 +1,4 @@
-name: Build other project (debug)
+name: Build other project (debug) чек
 
 # Сборка любого Android-проекта из корня репозитория через Gradle wrapper.
 # Собирается debug-вариант. Если заданы секреты KEYSTORE_B64, KEYSTORE_PASSWORD и KEY_PASSWORD,
@@ -47,8 +47,11 @@ jobs:
           KS_B64: ${{ secrets.KEYSTORE_B64 }}
         run: |
           if [ -n "$KS_B64" ]; then
-            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/receipts.jks"
-            echo "Ключ записан"
+            # убираем пробелы и переводы строк, которые могли попасть при копировании секрета
+            echo "$KS_B64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/receipts.jks" \
+              || { echo "Секрет KEYSTORE_B64 не декодируется: проверьте, что вставлена строка из receipts.b64 целиком, без лишнего текста"; exit 1; }
+            test -s "$RUNNER_TEMP/receipts.jks" || { echo "Файл ключа пустой"; exit 1; }
+            echo "Ключ записан, размер: $(stat -c %s "$RUNNER_TEMP/receipts.jks") байт"
           else
             echo "Секрет KEYSTORE_B64 не задан: будет отладочный ключ"
           fi
